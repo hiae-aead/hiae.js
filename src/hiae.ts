@@ -9,17 +9,40 @@ import {
   STATE_BLOCKS,
   type State,
 } from "./types.js";
-import {
-  cloneBlock,
-  ctEq,
-  LE64,
-  tail,
-  truncate,
-  xor,
-  xor_inplace,
-  zeroBlock,
-  zeroPad,
-} from "./utils.js";
+import { cloneBlock, ctEq, xor, xor_inplace, zeroBlock } from "./utils.js";
+
+function bitLength(byteLength: number): bigint {
+  return BigInt(byteLength) * 8n;
+}
+
+function writeLE64(x: bigint, out: Uint8Array, offset: number): void {
+  const low = Number(x & 0xffffffffn);
+  const high = Number((x >> 32n) & 0xffffffffn);
+
+  out[offset] = low & 0xff;
+  out[offset + 1] = (low >> 8) & 0xff;
+  out[offset + 2] = (low >> 16) & 0xff;
+  out[offset + 3] = (low >> 24) & 0xff;
+  out[offset + 4] = high & 0xff;
+  out[offset + 5] = (high >> 8) & 0xff;
+  out[offset + 6] = (high >> 16) & 0xff;
+  out[offset + 7] = (high >> 24) & 0xff;
+}
+
+function absorbPadded(state: HiAEState, data: Uint8Array): void {
+  const partialBytes = data.length % BLOCK_SIZE;
+  const fullBytes = data.length - partialBytes;
+
+  for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
+    state.absorb(data.subarray(offset, offset + BLOCK_SIZE));
+  }
+
+  if (partialBytes > 0) {
+    const block = new Uint8Array(BLOCK_SIZE);
+    block.set(data.subarray(fullBytes));
+    state.absorb(block);
+  }
+}
 
 /**
  * HiAE state class managing the 2048-bit internal state
@@ -29,6 +52,7 @@ export class HiAEState {
   // Pre-allocated work buffers to avoid allocations in hot paths
   private workBuffer1: Uint8Array;
   private workBuffer2: Uint8Array;
+  private blockBuffer: Uint8Array;
 
   constructor() {
     this.state = new Array(STATE_BLOCKS);
@@ -37,6 +61,7 @@ export class HiAEState {
     }
     this.workBuffer1 = new Uint8Array(BLOCK_SIZE);
     this.workBuffer2 = new Uint8Array(BLOCK_SIZE);
+    this.blockBuffer = new Uint8Array(BLOCK_SIZE);
   }
 
   /**
@@ -54,18 +79,15 @@ export class HiAEState {
    * Core update function
    */
   private update(xi: Block): void {
-    // Use work buffer for intermediate calculations
     this.workBuffer1.set(this.state[0]);
     xor_inplace(this.workBuffer1, this.state[1]);
     AESL_inplace(this.workBuffer1);
     xor_inplace(this.workBuffer1, xi);
 
-    // Update state[0]
     this.workBuffer2.set(this.state[13]);
     AESL_inplace(this.workBuffer2);
     xor_inplace(this.workBuffer2, this.workBuffer1);
 
-    // Store result and update other state blocks
     const temp = this.state[0];
     this.state[0] = this.workBuffer2;
     this.workBuffer2 = temp; // Reuse the old state[0] buffer
@@ -76,24 +98,22 @@ export class HiAEState {
   }
 
   /**
-   * Update function with encryption
+   * Update function with encryption, writing the ciphertext into out.
    */
-  private updateEnc(mi: Block): Block {
-    // Use work buffer for intermediate calculations
+  private updateEncInto(mi: Block, out: Uint8Array, outOffset: number): void {
     this.workBuffer1.set(this.state[0]);
     xor_inplace(this.workBuffer1, this.state[1]);
     AESL_inplace(this.workBuffer1);
     xor_inplace(this.workBuffer1, mi);
 
-    // Calculate ciphertext
-    const ci = xor(this.workBuffer1, this.state[9]);
+    for (let i = 0; i < BLOCK_SIZE; i++) {
+      out[outOffset + i] = this.workBuffer1[i] ^ this.state[9][i];
+    }
 
-    // Update state[0]
     this.workBuffer2.set(this.state[13]);
     AESL_inplace(this.workBuffer2);
     xor_inplace(this.workBuffer2, this.workBuffer1);
 
-    // Store result and update other state blocks
     const temp = this.state[0];
     this.state[0] = this.workBuffer2;
     this.workBuffer2 = temp; // Reuse the old state[0] buffer
@@ -101,39 +121,37 @@ export class HiAEState {
     xor_inplace(this.state[3], mi);
     xor_inplace(this.state[13], mi);
     this.rol();
-
-    return ci;
   }
 
   /**
-   * Update function with decryption
+   * Update function with decryption, writing the plaintext into out.
    */
-  private updateDec(ci: Block): Block {
-    // Calculate t
+  private updateDecInto(ci: Block, out: Uint8Array, outOffset: number): void {
     this.workBuffer1.set(ci);
     xor_inplace(this.workBuffer1, this.state[9]);
 
-    // Calculate mi
     this.workBuffer2.set(this.state[0]);
     xor_inplace(this.workBuffer2, this.state[1]);
     AESL_inplace(this.workBuffer2);
-    const mi = xor(this.workBuffer2, this.workBuffer1);
 
-    // Update state[0]
+    for (let i = 0; i < BLOCK_SIZE; i++) {
+      out[outOffset + i] = this.workBuffer2[i] ^ this.workBuffer1[i];
+    }
+
     this.workBuffer2.set(this.state[13]);
     AESL_inplace(this.workBuffer2);
     xor_inplace(this.workBuffer2, this.workBuffer1);
 
-    // Store result and update other state blocks
     const temp = this.state[0];
     this.state[0] = this.workBuffer2;
     this.workBuffer2 = temp; // Reuse the old state[0] buffer
 
-    xor_inplace(this.state[3], mi);
-    xor_inplace(this.state[13], mi);
+    for (let i = 0; i < BLOCK_SIZE; i++) {
+      const mi = out[outOffset + i];
+      this.state[3][i] ^= mi;
+      this.state[13][i] ^= mi;
+    }
     this.rol();
-
-    return mi;
   }
 
   /**
@@ -157,8 +175,8 @@ export class HiAEState {
       throw new Error(`Invalid nonce size: expected ${NONCE_SIZE} bytes, got ${nonce.length}`);
     }
 
-    const k0 = key.slice(0, 16);
-    const k1 = key.slice(16, 32);
+    const k0 = key.subarray(0, 16);
+    const k1 = key.subarray(16, 32);
 
     // Initialize state blocks
     this.state[0] = cloneBlock(C0);
@@ -190,38 +208,66 @@ export class HiAEState {
   }
 
   /**
-   * Encrypt a block
+   * Encrypt a block into out.
+   */
+  encInto(mi: Block, out: Uint8Array, outOffset = 0): void {
+    this.updateEncInto(mi, out, outOffset);
+  }
+
+  /**
+   * Encrypt a block.
    */
   enc(mi: Block): Block {
-    return this.updateEnc(mi);
+    const ci = new Uint8Array(BLOCK_SIZE);
+    this.updateEncInto(mi, ci, 0);
+    return ci;
   }
 
   /**
-   * Decrypt a block
+   * Decrypt a block into out.
+   */
+  decInto(ci: Block, out: Uint8Array, outOffset = 0): void {
+    this.updateDecInto(ci, out, outOffset);
+  }
+
+  /**
+   * Decrypt a block.
    */
   dec(ci: Block): Block {
-    return this.updateDec(ci);
+    const mi = new Uint8Array(BLOCK_SIZE);
+    this.updateDecInto(ci, mi, 0);
+    return mi;
   }
 
   /**
-   * Decrypt a partial block
+   * Decrypt a partial block into out.
    */
-  decPartial(cn: Uint8Array): Uint8Array {
-    const cnPadded = zeroPad(cn, 128);
-
-    // Calculate keystream using work buffers
+  decPartialInto(cn: Uint8Array, out: Uint8Array, outOffset = 0): void {
     this.workBuffer1.set(this.state[0]);
     xor_inplace(this.workBuffer1, this.state[1]);
     AESL_inplace(this.workBuffer1);
-    xor_inplace(this.workBuffer1, cnPadded);
-    const ks = xor(this.workBuffer1, this.state[9]);
 
-    const ci = new Uint8Array(BLOCK_SIZE);
-    ci.set(cn);
-    ci.set(tail(ks, 128 - cn.length * 8), cn.length);
+    this.blockBuffer.set(cn);
+    for (let i = 0; i < cn.length; i++) {
+      this.workBuffer1[i] ^= cn[i];
+    }
+    for (let i = cn.length; i < BLOCK_SIZE; i++) {
+      this.blockBuffer[i] = this.workBuffer1[i] ^ this.state[9][i];
+    }
 
-    const mi = this.updateDec(ci);
-    return truncate(mi, cn.length * 8);
+    this.updateDecInto(this.blockBuffer, this.blockBuffer, 0);
+    for (let i = 0; i < cn.length; i++) {
+      out[outOffset + i] = this.blockBuffer[i];
+    }
+  }
+
+  /**
+   * Decrypt a partial block.
+   */
+  decPartial(cn: Uint8Array): Uint8Array {
+    const mi = new Uint8Array(cn.length);
+    this.decPartialInto(cn, mi, 0);
+    return mi;
   }
 
   /**
@@ -229,8 +275,8 @@ export class HiAEState {
    */
   finalize(adLenBits: bigint, msgLenBits: bigint): Block {
     const lenBlock = new Uint8Array(BLOCK_SIZE);
-    lenBlock.set(LE64(adLenBits), 0);
-    lenBlock.set(LE64(msgLenBits), 8);
+    writeLE64(adLenBits, lenBlock, 0);
+    writeLE64(msgLenBits, lenBlock, 8);
 
     this.diffuse(lenBlock, lenBlock);
 
@@ -255,33 +301,28 @@ export function encrypt(
 ): EncryptResult {
   const state = new HiAEState();
   state.init(key, nonce);
+  absorbPadded(state, ad);
 
-  // Process associated data directly without intermediate arrays
-  const paddedAd = zeroPad(ad, 128);
-  const adNumBlocks = paddedAd.length / BLOCK_SIZE;
-  for (let i = 0; i < adNumBlocks; i++) {
-    const blockStart = i * BLOCK_SIZE;
-    state.absorb(paddedAd.subarray(blockStart, blockStart + BLOCK_SIZE));
+  const ct = new Uint8Array(msg.length);
+  const partialBytes = msg.length % BLOCK_SIZE;
+  const fullBytes = msg.length - partialBytes;
+
+  for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
+    state.encInto(msg.subarray(offset, offset + BLOCK_SIZE), ct, offset);
   }
 
-  // Process message directly and write to output buffer
-  const paddedMsg = zeroPad(msg, 128);
-  const msgNumBlocks = paddedMsg.length / BLOCK_SIZE;
-  const ct = new Uint8Array(msgNumBlocks * BLOCK_SIZE);
-
-  for (let i = 0; i < msgNumBlocks; i++) {
-    const blockStart = i * BLOCK_SIZE;
-    const encrypted = state.enc(paddedMsg.subarray(blockStart, blockStart + BLOCK_SIZE));
-    ct.set(encrypted, i * BLOCK_SIZE);
+  if (partialBytes > 0) {
+    const block = new Uint8Array(BLOCK_SIZE);
+    const encryptedBlock = new Uint8Array(BLOCK_SIZE);
+    block.set(msg.subarray(fullBytes));
+    state.encInto(block, encryptedBlock, 0);
+    ct.set(encryptedBlock.subarray(0, partialBytes), fullBytes);
   }
 
-  // Finalize and get tag
-  const tag = state.finalize(BigInt(ad.length * 8), BigInt(msg.length * 8));
-
-  // Truncate ciphertext to original message length
-  const truncatedCt = truncate(ct, msg.length * 8);
-
-  return { ciphertext: truncatedCt, tag };
+  return {
+    ciphertext: ct,
+    tag: state.finalize(bitLength(ad.length), bitLength(msg.length)),
+  };
 }
 
 /**
@@ -296,37 +337,21 @@ export function decrypt(
 ): Uint8Array | null {
   const state = new HiAEState();
   state.init(key, nonce);
+  absorbPadded(state, ad);
 
-  // Process associated data directly without intermediate arrays
-  const paddedAd = zeroPad(ad, 128);
-  const adNumBlocks = paddedAd.length / BLOCK_SIZE;
-  for (let i = 0; i < adNumBlocks; i++) {
-    const blockStart = i * BLOCK_SIZE;
-    state.absorb(paddedAd.subarray(blockStart, blockStart + BLOCK_SIZE));
-  }
-
-  // Allocate output buffer
   const msg = new Uint8Array(ct.length);
-
-  // Process full blocks directly
-  const fullBlocks = Math.floor(ct.length / BLOCK_SIZE);
-  for (let i = 0; i < fullBlocks; i++) {
-    const blockStart = i * BLOCK_SIZE;
-    const decrypted = state.dec(ct.subarray(blockStart, blockStart + BLOCK_SIZE));
-    msg.set(decrypted, blockStart);
-  }
-
-  // Handle partial block if present
   const partialBytes = ct.length % BLOCK_SIZE;
-  if (partialBytes > 0) {
-    const cn = tail(ct, partialBytes * 8);
-    const decrypted = state.decPartial(cn);
-    msg.set(decrypted.subarray(0, partialBytes), fullBlocks * BLOCK_SIZE);
+  const fullBytes = ct.length - partialBytes;
+
+  for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
+    state.decInto(ct.subarray(offset, offset + BLOCK_SIZE), msg, offset);
   }
 
-  // Finalize and verify tag
-  const expectedTag = state.finalize(BigInt(ad.length * 8), BigInt(ct.length * 8));
+  if (partialBytes > 0) {
+    state.decPartialInto(ct.subarray(fullBytes), msg, fullBytes);
+  }
 
+  const expectedTag = state.finalize(bitLength(ad.length), bitLength(ct.length));
   if (!ctEq(tag, expectedTag)) {
     // Clear sensitive data
     msg.fill(0);
@@ -344,9 +369,25 @@ export function stream(len: number, key: Uint8Array, nonce?: Uint8Array): Uint8A
     return new Uint8Array(0);
   }
 
-  const actualNonce = nonce || new Uint8Array(NONCE_SIZE);
-  const { ciphertext } = encrypt(new Uint8Array(len), new Uint8Array(0), key, actualNonce);
-  return ciphertext;
+  const state = new HiAEState();
+  state.init(key, nonce || new Uint8Array(NONCE_SIZE));
+
+  const output = new Uint8Array(len);
+  const zero = new Uint8Array(BLOCK_SIZE);
+  const partialBytes = len % BLOCK_SIZE;
+  const fullBytes = len - partialBytes;
+
+  for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
+    state.encInto(zero, output, offset);
+  }
+
+  if (partialBytes > 0) {
+    const block = new Uint8Array(BLOCK_SIZE);
+    state.encInto(zero, block, 0);
+    output.set(block.subarray(0, partialBytes), fullBytes);
+  }
+
+  return output;
 }
 
 /**
@@ -355,15 +396,7 @@ export function stream(len: number, key: Uint8Array, nonce?: Uint8Array): Uint8A
 export function mac(data: Uint8Array, key: Uint8Array, nonce: Uint8Array): Uint8Array {
   const state = new HiAEState();
   state.init(key, nonce);
+  absorbPadded(state, data);
 
-  // Process data directly without intermediate arrays
-  const paddedData = zeroPad(data, 128);
-  const numBlocks = paddedData.length / BLOCK_SIZE;
-  for (let i = 0; i < numBlocks; i++) {
-    const blockStart = i * BLOCK_SIZE;
-    state.absorb(paddedData.subarray(blockStart, blockStart + BLOCK_SIZE));
-  }
-
-  // Finalize with data length and zero message length
-  return state.finalize(BigInt(data.length * 8), 0n);
+  return state.finalize(bitLength(data.length), 0n);
 }
