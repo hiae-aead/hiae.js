@@ -34,7 +34,7 @@ function absorbPadded(state: HiAEState, data: Uint8Array): void {
   const fullBytes = data.length - partialBytes;
 
   for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
-    state.absorb(data.subarray(offset, offset + BLOCK_SIZE));
+    state.absorbOffset(data, offset);
   }
 
   if (partialBytes > 0) {
@@ -49,6 +49,7 @@ function absorbPadded(state: HiAEState, data: Uint8Array): void {
  */
 export class HiAEState {
   private state: State;
+  private head: number;
   // Pre-allocated work buffers to avoid allocations in hot paths
   private workBuffer1: Uint8Array;
   private workBuffer2: Uint8Array;
@@ -56,6 +57,7 @@ export class HiAEState {
 
   constructor() {
     this.state = new Array(STATE_BLOCKS);
+    this.head = 0;
     for (let i = 0; i < STATE_BLOCKS; i++) {
       this.state[i] = zeroBlock();
     }
@@ -65,93 +67,126 @@ export class HiAEState {
   }
 
   /**
-   * State rotation function - rotates blocks one position to the left
-   */
-  private rol(): void {
-    const temp = this.state[0];
-    for (let i = 0; i < STATE_BLOCKS - 1; i++) {
-      this.state[i] = this.state[i + 1];
-    }
-    this.state[STATE_BLOCKS - 1] = temp;
-  }
-
-  /**
    * Core update function
    */
   private update(xi: Block): void {
-    this.workBuffer1.set(this.state[0]);
-    xor_inplace(this.workBuffer1, this.state[1]);
+    const head = this.head;
+    const s0 = this.state[head];
+    const s1 = this.state[(head + 1) & 15];
+    const s3 = this.state[(head + 3) & 15];
+    const s13 = this.state[(head + 13) & 15];
+
+    this.workBuffer1.set(s0);
+    xor_inplace(this.workBuffer1, s1);
     AESL_inplace(this.workBuffer1);
     xor_inplace(this.workBuffer1, xi);
 
-    this.workBuffer2.set(this.state[13]);
+    this.workBuffer2.set(s13);
     AESL_inplace(this.workBuffer2);
     xor_inplace(this.workBuffer2, this.workBuffer1);
 
-    const temp = this.state[0];
-    this.state[0] = this.workBuffer2;
-    this.workBuffer2 = temp; // Reuse the old state[0] buffer
+    this.state[head] = this.workBuffer2;
+    this.workBuffer2 = s0; // Reuse the old state[0] buffer
 
-    xor_inplace(this.state[3], xi);
-    xor_inplace(this.state[13], xi);
-    this.rol();
+    xor_inplace(s3, xi);
+    xor_inplace(s13, xi);
+    this.head = (head + 1) & 15;
   }
 
   /**
    * Update function with encryption, writing the ciphertext into out.
    */
   private updateEncInto(mi: Block, out: Uint8Array, outOffset: number): void {
-    this.workBuffer1.set(this.state[0]);
-    xor_inplace(this.workBuffer1, this.state[1]);
-    AESL_inplace(this.workBuffer1);
-    xor_inplace(this.workBuffer1, mi);
+    this.updateEncOffsetInto(mi, 0, out, outOffset);
+  }
+
+  private updateEncOffsetInto(
+    mi: Uint8Array,
+    miOffset: number,
+    out: Uint8Array,
+    outOffset: number,
+  ): void {
+    const head = this.head;
+    const s0 = this.state[head];
+    const s1 = this.state[(head + 1) & 15];
+    const s3 = this.state[(head + 3) & 15];
+    const s9 = this.state[(head + 9) & 15];
+    const s13 = this.state[(head + 13) & 15];
+    const w1 = this.workBuffer1;
+    const w2 = this.workBuffer2;
+
+    w1.set(s0);
+    xor_inplace(w1, s1);
+    AESL_inplace(w1);
 
     for (let i = 0; i < BLOCK_SIZE; i++) {
-      out[outOffset + i] = this.workBuffer1[i] ^ this.state[9][i];
+      const m = mi[miOffset + i];
+      w1[i] ^= m;
+      out[outOffset + i] = w1[i] ^ s9[i];
     }
 
-    this.workBuffer2.set(this.state[13]);
-    AESL_inplace(this.workBuffer2);
-    xor_inplace(this.workBuffer2, this.workBuffer1);
+    w2.set(s13);
+    AESL_inplace(w2);
+    xor_inplace(w2, w1);
 
-    const temp = this.state[0];
-    this.state[0] = this.workBuffer2;
-    this.workBuffer2 = temp; // Reuse the old state[0] buffer
+    this.state[head] = w2;
+    this.workBuffer2 = s0; // Reuse the old state[0] buffer
 
-    xor_inplace(this.state[3], mi);
-    xor_inplace(this.state[13], mi);
-    this.rol();
+    for (let i = 0; i < BLOCK_SIZE; i++) {
+      const m = mi[miOffset + i];
+      s3[i] ^= m;
+      s13[i] ^= m;
+    }
+    this.head = (head + 1) & 15;
   }
 
   /**
    * Update function with decryption, writing the plaintext into out.
    */
   private updateDecInto(ci: Block, out: Uint8Array, outOffset: number): void {
-    this.workBuffer1.set(ci);
-    xor_inplace(this.workBuffer1, this.state[9]);
+    this.updateDecOffsetInto(ci, 0, out, outOffset);
+  }
 
-    this.workBuffer2.set(this.state[0]);
-    xor_inplace(this.workBuffer2, this.state[1]);
-    AESL_inplace(this.workBuffer2);
+  private updateDecOffsetInto(
+    ci: Uint8Array,
+    ciOffset: number,
+    out: Uint8Array,
+    outOffset: number,
+  ): void {
+    const head = this.head;
+    const s0 = this.state[head];
+    const s1 = this.state[(head + 1) & 15];
+    const s3 = this.state[(head + 3) & 15];
+    const s9 = this.state[(head + 9) & 15];
+    const s13 = this.state[(head + 13) & 15];
+    const w1 = this.workBuffer1;
+    const w2 = this.workBuffer2;
 
     for (let i = 0; i < BLOCK_SIZE; i++) {
-      out[outOffset + i] = this.workBuffer2[i] ^ this.workBuffer1[i];
+      w1[i] = ci[ciOffset + i] ^ s9[i];
     }
 
-    this.workBuffer2.set(this.state[13]);
-    AESL_inplace(this.workBuffer2);
-    xor_inplace(this.workBuffer2, this.workBuffer1);
+    w2.set(s0);
+    xor_inplace(w2, s1);
+    AESL_inplace(w2);
 
-    const temp = this.state[0];
-    this.state[0] = this.workBuffer2;
-    this.workBuffer2 = temp; // Reuse the old state[0] buffer
+    for (let i = 0; i < BLOCK_SIZE; i++) {
+      out[outOffset + i] = w2[i] ^ w1[i];
+    }
+
+    w2.set(s13);
+    AESL_inplace(w2);
+    xor_inplace(w2, w1);
+
+    this.state[head] = w2;
+    this.workBuffer2 = s0; // Reuse the old state[0] buffer
 
     for (let i = 0; i < BLOCK_SIZE; i++) {
       const mi = out[outOffset + i];
-      this.state[3][i] ^= mi;
-      this.state[13][i] ^= mi;
+      s3[i] ^= mi;
+      s13[i] ^= mi;
     }
-    this.rol();
+    this.head = (head + 1) & 15;
   }
 
   /**
@@ -177,6 +212,7 @@ export class HiAEState {
 
     const k0 = key.subarray(0, 16);
     const k1 = key.subarray(16, 32);
+    this.head = 0;
 
     // Initialize state blocks
     this.state[0] = cloneBlock(C0);
@@ -207,11 +243,22 @@ export class HiAEState {
     this.update(ai);
   }
 
+  absorbOffset(data: Uint8Array, offset: number): void {
+    for (let i = 0; i < BLOCK_SIZE; i++) {
+      this.blockBuffer[i] = data[offset + i];
+    }
+    this.update(this.blockBuffer);
+  }
+
   /**
    * Encrypt a block into out.
    */
   encInto(mi: Block, out: Uint8Array, outOffset = 0): void {
     this.updateEncInto(mi, out, outOffset);
+  }
+
+  encOffsetInto(mi: Uint8Array, miOffset: number, out: Uint8Array, outOffset = 0): void {
+    this.updateEncOffsetInto(mi, miOffset, out, outOffset);
   }
 
   /**
@@ -230,6 +277,10 @@ export class HiAEState {
     this.updateDecInto(ci, out, outOffset);
   }
 
+  decOffsetInto(ci: Uint8Array, ciOffset: number, out: Uint8Array, outOffset = 0): void {
+    this.updateDecOffsetInto(ci, ciOffset, out, outOffset);
+  }
+
   /**
    * Decrypt a block.
    */
@@ -243,8 +294,11 @@ export class HiAEState {
    * Decrypt a partial block into out.
    */
   decPartialInto(cn: Uint8Array, out: Uint8Array, outOffset = 0): void {
-    this.workBuffer1.set(this.state[0]);
-    xor_inplace(this.workBuffer1, this.state[1]);
+    const head = this.head;
+    const s9 = this.state[(head + 9) & 15];
+
+    this.workBuffer1.set(this.state[head]);
+    xor_inplace(this.workBuffer1, this.state[(head + 1) & 15]);
     AESL_inplace(this.workBuffer1);
 
     this.blockBuffer.set(cn);
@@ -252,7 +306,7 @@ export class HiAEState {
       this.workBuffer1[i] ^= cn[i];
     }
     for (let i = cn.length; i < BLOCK_SIZE; i++) {
-      this.blockBuffer[i] = this.workBuffer1[i] ^ this.state[9][i];
+      this.blockBuffer[i] = this.workBuffer1[i] ^ s9[i];
     }
 
     this.updateDecInto(this.blockBuffer, this.blockBuffer, 0);
@@ -281,9 +335,9 @@ export class HiAEState {
     this.diffuse(lenBlock, lenBlock);
 
     // XOR all state blocks to produce tag
-    const tag = cloneBlock(this.state[0]);
+    const tag = cloneBlock(this.state[this.head]);
     for (let i = 1; i < STATE_BLOCKS; i++) {
-      xor_inplace(tag, this.state[i]);
+      xor_inplace(tag, this.state[(this.head + i) & 15]);
     }
 
     return tag;
@@ -308,7 +362,7 @@ export function encrypt(
   const fullBytes = msg.length - partialBytes;
 
   for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
-    state.encInto(msg.subarray(offset, offset + BLOCK_SIZE), ct, offset);
+    state.encOffsetInto(msg, offset, ct, offset);
   }
 
   if (partialBytes > 0) {
@@ -344,7 +398,7 @@ export function decrypt(
   const fullBytes = ct.length - partialBytes;
 
   for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
-    state.decInto(ct.subarray(offset, offset + BLOCK_SIZE), msg, offset);
+    state.decOffsetInto(ct, offset, msg, offset);
   }
 
   if (partialBytes > 0) {
@@ -378,7 +432,7 @@ export function stream(len: number, key: Uint8Array, nonce?: Uint8Array): Uint8A
   const fullBytes = len - partialBytes;
 
   for (let offset = 0; offset < fullBytes; offset += BLOCK_SIZE) {
-    state.encInto(zero, output, offset);
+    state.encOffsetInto(zero, 0, output, offset);
   }
 
   if (partialBytes > 0) {

@@ -66,44 +66,42 @@ const aeslWorkBuffer = new Uint8Array(16);
  * AESL - A single AES round function without key addition (in-place)
  */
 export function AESL_inplace(state: Block): void {
-  // SubBytes
-  for (let i = 0; i < 16; i++) {
-    state[i] = SBOX[state[i]];
-  }
+  const s0 = SBOX[state[0]];
+  const s1 = SBOX[state[5]];
+  const s2 = SBOX[state[10]];
+  const s3 = SBOX[state[15]];
+  const s4 = SBOX[state[4]];
+  const s5 = SBOX[state[9]];
+  const s6 = SBOX[state[14]];
+  const s7 = SBOX[state[3]];
+  const s8 = SBOX[state[8]];
+  const s9 = SBOX[state[13]];
+  const s10 = SBOX[state[2]];
+  const s11 = SBOX[state[7]];
+  const s12 = SBOX[state[12]];
+  const s13 = SBOX[state[1]];
+  const s14 = SBOX[state[6]];
+  const s15 = SBOX[state[11]];
 
-  // ShiftRows
-  let temp = state[1];
-  state[1] = state[5];
-  state[5] = state[9];
-  state[9] = state[13];
-  state[13] = temp;
+  state[0] = MUL2[s0] ^ MUL3[s1] ^ s2 ^ s3;
+  state[1] = s0 ^ MUL2[s1] ^ MUL3[s2] ^ s3;
+  state[2] = s0 ^ s1 ^ MUL2[s2] ^ MUL3[s3];
+  state[3] = MUL3[s0] ^ s1 ^ s2 ^ MUL2[s3];
 
-  temp = state[2];
-  state[2] = state[10];
-  state[10] = temp;
-  temp = state[6];
-  state[6] = state[14];
-  state[14] = temp;
+  state[4] = MUL2[s4] ^ MUL3[s5] ^ s6 ^ s7;
+  state[5] = s4 ^ MUL2[s5] ^ MUL3[s6] ^ s7;
+  state[6] = s4 ^ s5 ^ MUL2[s6] ^ MUL3[s7];
+  state[7] = MUL3[s4] ^ s5 ^ s6 ^ MUL2[s7];
 
-  temp = state[3];
-  state[3] = state[15];
-  state[15] = state[11];
-  state[11] = state[7];
-  state[7] = temp;
+  state[8] = MUL2[s8] ^ MUL3[s9] ^ s10 ^ s11;
+  state[9] = s8 ^ MUL2[s9] ^ MUL3[s10] ^ s11;
+  state[10] = s8 ^ s9 ^ MUL2[s10] ^ MUL3[s11];
+  state[11] = MUL3[s8] ^ s9 ^ s10 ^ MUL2[s11];
 
-  // MixColumns
-  for (let i = 0; i < 4; i++) {
-    const i4 = i * 4;
-    const s0 = state[i4];
-    const s1 = state[i4 + 1];
-    const s2 = state[i4 + 2];
-    const s3 = state[i4 + 3];
-
-    state[i4] = MUL2[s0] ^ MUL3[s1] ^ s2 ^ s3;
-    state[i4 + 1] = s0 ^ MUL2[s1] ^ MUL3[s2] ^ s3;
-    state[i4 + 2] = s0 ^ s1 ^ MUL2[s2] ^ MUL3[s3];
-    state[i4 + 3] = MUL3[s0] ^ s1 ^ s2 ^ MUL2[s3];
-  }
+  state[12] = MUL2[s12] ^ MUL3[s13] ^ s14 ^ s15;
+  state[13] = s12 ^ MUL2[s13] ^ MUL3[s14] ^ s15;
+  state[14] = s12 ^ s13 ^ MUL2[s14] ^ MUL3[s15];
+  state[15] = MUL3[s12] ^ s13 ^ s14 ^ MUL2[s15];
 }
 
 /**
