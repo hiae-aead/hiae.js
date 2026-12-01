@@ -119,24 +119,20 @@ export class HiAEState {
     xor_inplace(w1, s1);
     AESL_inplace(w1);
 
-    for (let i = 0; i < BLOCK_SIZE; i++) {
-      const m = mi[miOffset + i];
-      w1[i] ^= m;
-      out[outOffset + i] = w1[i] ^ s9[i];
-    }
-
     w2.set(s13);
     AESL_inplace(w2);
-    xor_inplace(w2, w1);
-
-    this.state[head] = w2;
-    this.workBuffer2 = s0; // Reuse the old state[0] buffer
 
     for (let i = 0; i < BLOCK_SIZE; i++) {
       const m = mi[miOffset + i];
+      const t = w1[i] ^ m;
+      w2[i] ^= t;
+      out[outOffset + i] = t ^ s9[(i + 11) & 15];
       s3[i] ^= m;
       s13[i] ^= m;
     }
+
+    this.state[head] = w2;
+    this.workBuffer2 = s0; // Reuse the old state[0] buffer
     this.head = (head + 1) & 15;
   }
 
@@ -162,30 +158,24 @@ export class HiAEState {
     const w1 = this.workBuffer1;
     const w2 = this.workBuffer2;
 
-    for (let i = 0; i < BLOCK_SIZE; i++) {
-      w1[i] = ci[ciOffset + i] ^ s9[i];
-    }
-
-    w2.set(s0);
-    xor_inplace(w2, s1);
-    AESL_inplace(w2);
-
-    for (let i = 0; i < BLOCK_SIZE; i++) {
-      out[outOffset + i] = w2[i] ^ w1[i];
-    }
+    w1.set(s0);
+    xor_inplace(w1, s1);
+    AESL_inplace(w1);
 
     w2.set(s13);
     AESL_inplace(w2);
-    xor_inplace(w2, w1);
+
+    for (let i = 0; i < BLOCK_SIZE; i++) {
+      const t = ci[ciOffset + i] ^ s9[(i + 11) & 15];
+      const m = w1[i] ^ t;
+      w2[i] ^= t;
+      out[outOffset + i] = m;
+      s3[i] ^= m;
+      s13[i] ^= m;
+    }
 
     this.state[head] = w2;
     this.workBuffer2 = s0; // Reuse the old state[0] buffer
-
-    for (let i = 0; i < BLOCK_SIZE; i++) {
-      const mi = out[outOffset + i];
-      s3[i] ^= mi;
-      s13[i] ^= mi;
-    }
     this.head = (head + 1) & 15;
   }
 
@@ -302,11 +292,8 @@ export class HiAEState {
     AESL_inplace(this.workBuffer1);
 
     this.blockBuffer.set(cn);
-    for (let i = 0; i < cn.length; i++) {
-      this.workBuffer1[i] ^= cn[i];
-    }
     for (let i = cn.length; i < BLOCK_SIZE; i++) {
-      this.blockBuffer[i] = this.workBuffer1[i] ^ s9[i];
+      this.blockBuffer[i] = this.workBuffer1[i] ^ s9[(i + 11) & 15];
     }
 
     this.updateDecInto(this.blockBuffer, this.blockBuffer, 0);

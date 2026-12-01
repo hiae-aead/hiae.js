@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ctEq, LE64, tail, truncate, xor, zeroPad } from "../src/utils.js";
+import { ctEq, LE64, rotl40, tail, truncate, xor, zeroPad } from "../src/utils.js";
 
 test("LE64 encoding", () => {
   const value = 0x0123456789abcdefn;
@@ -43,4 +43,15 @@ test("xor", () => {
   const expected = new Uint8Array([0xff, 0xff, 0xff]);
 
   expect(xor(a, b)).toEqual(expected);
+});
+
+test("rotl40", () => {
+  const input = new Uint8Array([
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+  ]);
+  const expected = new Uint8Array([
+    0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa,
+  ]);
+
+  expect(rotl40(input)).toEqual(expected);
 });

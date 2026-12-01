@@ -170,6 +170,17 @@ export function xor3(a: Uint8Array, b: Uint8Array, c: Uint8Array): Uint8Array {
 }
 
 /**
+ * Rotate a 128-bit block, interpreted as a little-endian integer, left by 40 bits.
+ */
+export function rotl40(block: Block): Block {
+  const result = new Uint8Array(BLOCK_SIZE);
+  for (let i = 0; i < BLOCK_SIZE; i++) {
+    result[i] = block[(i + 11) & 15];
+  }
+  return result;
+}
+
+/**
  * Create a new block filled with zeros
  */
 export function zeroBlock(): Block {

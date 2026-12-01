@@ -105,7 +105,7 @@ bun test
 ```
 
 The test suite includes:
-- All 10 test vectors from the specification
+- All 11 test vectors from the specification
 - Unit tests for AES primitives and utility functions
 - Edge cases and error conditions
 
